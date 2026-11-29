@@ -1,4 +1,4 @@
-import { isJournalBackup } from "./journal.js?v=8"
+import { isJournalBackup } from "./journal.js?v=9"
 
 const maxLinkLength = 6000
 const maxArticleBytes = 256 * 1024
@@ -46,10 +46,10 @@ export async function readTransferLink(encoded) {
   if (unpacked.byteLength > maxArticleBytes) throw new TypeError("Article link is too large")
 
   const backup = JSON.parse(new TextDecoder().decode(unpacked))
-  const [article] = backup?.articles ?? []
-  const allowedDays = new Set(article ? [article.day, ...(article.reviews ?? []).map(entry => entry.day)] : [])
-  if (!isJournalBackup(backup) || !backup.articleTransfer || backup.articles.length !== 1
-    || backup.checkins.some(stamp => !allowedDays.has(stamp.day))) {
+  if (!isJournalBackup(backup) || !backup.articleTransfer) throw new TypeError("Invalid article backup")
+  const [article] = backup.articles
+  const allowedDays = new Set([article.day, ...(article.reviews ?? []).map(entry => entry.day)])
+  if (backup.checkins.some(stamp => !allowedDays.has(stamp.day))) {
     throw new TypeError("Invalid article backup")
   }
   return backup

@@ -1,8 +1,8 @@
 import {
   deleteArticle, exportJournal, importJournal, isJournalBackup, loadJournal, localDay, mondayOf,
   readingStats, readingStreaks, reviewArticle, safeSourceUrl, saveArticle, shiftDay, updateArticle
-} from "./journal.js?v=8"
-import { articleBackup, createTransferLink, readTransferLink } from "./transfer.js?v=8"
+} from "./journal.js?v=9"
+import { articleBackup, createTransferLink, readTransferLink } from "./transfer.js?v=9"
 import { restoreReadingAfterUpdate, watchForSiteUpdates } from "./release.js?v=4"
 import { cleanPublisherText, fetchPublicArticle, identifyArticleLink, publishers } from "./link-import.js?v=12"
 import { readQuizEditor, setQuizEditor, showQuiz } from "./quiz.js?v=2"
@@ -100,6 +100,7 @@ const settingsKey = `${keyPrefix}:reader-settings`
 const sidebarKey = `${keyPrefix}:sidebar-collapsed`
 
 let journal = { articles: [], checkins: [] }
+let renderedArticle
 let disposeVocabulary
 let today = localDay()
 let calendarYear = Number(today.slice(0, 4))
@@ -923,6 +924,71 @@ function applyReadingPreferences(reader) {
   updateReadingProgress()
 }
 
+function updateReaderStatus(reader, article) {
+  const date = article.day ? dateText(article.day, archiveDateFormat) : ""
+  const days = checkedDays()
+  const run = readingStreaks(days).get(article.day)
+  const words = countWords(article.text, article.source)
+  const reviews = articleReviews(article)
+  const canReview = article.id !== sample.id && article.day < today
+  const reviewedToday = reviewedOnDay(article, today)
+
+  reader.querySelector("[data-article-kicker]").hidden = !article.source && !run && !reviews.length
+  const streakEl = reader.querySelector("[data-article-streak]")
+  streakEl.hidden = !run
+  if (run) streakEl.textContent = `连续第 ${run} 天`
+  const reviewPill = reader.querySelector("[data-article-review]")
+  reviewPill.hidden = !reviews.length
+  if (reviews.length) {
+    reviewPill.title = reviews.length > 1
+      ? `已复习 ${reviews.length} 次 · 最近 ${dateText(reviews.at(-1).day, archiveDateFormat)}`
+      : `复习于 ${dateText(reviews[0].day, archiveDateFormat)}`
+  }
+
+  const metadata = [
+    date,
+    words ? `${words} 词` : "",
+    readTime(article),
+    reviews.length ? `已复习 ${reviews.length} 次` : ""
+  ].filter(Boolean)
+  reader.querySelector("[data-article-meta]").textContent = metadata.join("  ·  ")
+
+  const topReviewBtn = reader.querySelector(".review-action-button")
+  const reviewCard = reader.querySelector("[data-article-review-card]")
+  topReviewBtn.hidden = !canReview
+  reviewCard.hidden = !canReview
+  if (!canReview) return
+
+  const todayStamped = days.has(today)
+  const reviewIcon = reviewedToday ? "#i-check" : "#i-review"
+  topReviewBtn.dataset.articleId = article.id
+  topReviewBtn.classList.toggle("is-reviewed", reviewedToday)
+  topReviewBtn.classList.toggle("needs-stamp", !reviewedToday && !todayStamped)
+  topReviewBtn.disabled = reviewedToday
+  topReviewBtn.querySelector("use").setAttribute("href", reviewIcon)
+  topReviewBtn.querySelector("span").textContent = reviewedToday ? "今日已复习" : "复习打卡"
+  topReviewBtn.title = reviewedToday ? "" : todayStamped ? "记录今日复习" : "完成复习并为今天打卡盖章"
+
+  reviewCard.classList.toggle("is-reviewed", reviewedToday)
+  const cardButton = reviewCard.querySelector(".review-card-button")
+  cardButton.dataset.articleId = article.id
+  cardButton.disabled = reviewedToday
+  cardButton.classList.toggle("is-reviewed", reviewedToday)
+  cardButton.querySelector("use").setAttribute("href", reviewIcon)
+  cardButton.querySelector("span").textContent = reviewedToday ? "今日已复习" : todayStamped ? "记录今日复习" : "完成复习并打卡"
+  reviewCard.querySelector("[data-review-card-title]").textContent = reviewedToday
+    ? "今日已完成复习打卡"
+    : todayStamped ? "重温完这篇旧文，记录一次复习" : "重温完这篇旧文，为今天盖章"
+  const countEl = reviewCard.querySelector("[data-review-card-count]")
+  countEl.hidden = !reviews.length
+  if (reviews.length) countEl.textContent = `累计复习 ${reviews.length} 次`
+  const originNote = `原收藏于 ${date}`
+  const recentDates = reviews.slice(-3).reverse().map(entry => compactDateText(entry.day)).join("、")
+  reviewCard.querySelector("[data-review-card-meta]").textContent = reviews.length
+    ? `${originNote} · 最近复习：${recentDates}`
+    : `${originNote} · 重读正文、生词和题目后点击完成复习打卡`
+}
+
 function showReader(article) {
   if (!article) {
     delete document.body.dataset.readerTheme
@@ -937,45 +1003,13 @@ function showReader(article) {
   title.textContent = article.title
   topbarArticleTitle.textContent = article.title
 
-  const date = article.day ? dateText(article.day, archiveDateFormat) : ""
-  const days = checkedDays()
-  const run = readingStreaks(days).get(article.day)
-  const words = countWords(article.text, article.source)
-  const reviews = articleReviews(article)
-  const canReview = article.id !== sample.id && article.day < today
-  const reviewedToday = reviewedOnDay(article, today)
-
-  const kicker = reader.querySelector("[data-article-kicker]")
   const pubEl = reader.querySelector("[data-article-publisher]")
-  const streakEl = reader.querySelector("[data-article-streak]")
-  const reviewPill = reader.querySelector("[data-article-review]")
-  if (article.source || run || reviews.length) {
-    kicker.hidden = false
-    if (article.source) {
-      pubEl.textContent = article.source
-      pubEl.dataset.pub = publisherBadgeInfo(article).key
-    } else {
-      pubEl.hidden = true
-    }
-    if (run) {
-      streakEl.textContent = `连续第 ${run} 天`
-      streakEl.hidden = false
-    }
-    if (reviews.length) {
-      reviewPill.hidden = false
-      reviewPill.title = reviews.length > 1
-        ? `已复习 ${reviews.length} 次 · 最近 ${dateText(reviews.at(-1).day, archiveDateFormat)}`
-        : `复习于 ${dateText(reviews[0].day, archiveDateFormat)}`
-    }
+  pubEl.hidden = !article.source
+  if (article.source) {
+    pubEl.textContent = article.source
+    pubEl.dataset.pub = publisherBadgeInfo(article).key
   }
-
-  const metadata = [
-    date,
-    words ? `${words} 词` : "",
-    readTime(article),
-    reviews.length ? `已复习 ${reviews.length} 次` : ""
-  ].filter(Boolean)
-  reader.querySelector("[data-article-meta]").textContent = metadata.join("  ·  ")
+  updateReaderStatus(reader, article)
   const url = safeSourceUrl(article.url)
   const source = reader.querySelector("[data-article-source]")
   if (url) {
@@ -988,50 +1022,6 @@ function showReader(article) {
     reader.querySelector('[data-action="edit"]').hidden = true
     reader.querySelector('[data-action="transfer"]').hidden = true
     remove.hidden = true
-  }
-
-  const topReviewBtn = reader.querySelector(".review-action-button")
-  const reviewCard = reader.querySelector("[data-article-review-card]")
-  if (canReview) {
-    const todayStamped = days.has(today)
-    topReviewBtn.hidden = false
-    topReviewBtn.dataset.articleId = article.id
-    if (reviewedToday) {
-      topReviewBtn.classList.add("is-reviewed")
-      topReviewBtn.disabled = true
-      topReviewBtn.querySelector("use").setAttribute("href", "#i-check")
-      topReviewBtn.querySelector("span").textContent = "今日已复习"
-    } else {
-      topReviewBtn.classList.toggle("needs-stamp", !todayStamped)
-      topReviewBtn.title = todayStamped ? "记录今日复习" : "完成复习并为今天打卡盖章"
-    }
-
-    reviewCard.hidden = false
-    reviewCard.classList.toggle("is-reviewed", reviewedToday)
-    const cardButton = reviewCard.querySelector(".review-card-button")
-    cardButton.dataset.articleId = article.id
-    if (reviews.length) {
-      const countEl = reviewCard.querySelector("[data-review-card-count]")
-      countEl.textContent = `累计复习 ${reviews.length} 次`
-      countEl.hidden = false
-    }
-    const originNote = `原收藏于 ${date}`
-    const recentDates = reviews.slice(-3).reverse().map(entry => compactDateText(entry.day)).join("、")
-    reviewCard.querySelector("[data-review-card-meta]").textContent = reviews.length
-      ? `${originNote} · 最近复习：${recentDates}`
-      : `${originNote} · 重读正文、生词和题目后点击完成复习打卡`
-    if (reviewedToday) {
-      reviewCard.querySelector("[data-review-card-title]").textContent = "今日已完成复习打卡"
-      cardButton.disabled = true
-      cardButton.classList.add("is-reviewed")
-      cardButton.querySelector("use").setAttribute("href", "#i-check")
-      cardButton.querySelector("span").textContent = "今日已复习"
-    } else {
-      reviewCard.querySelector("[data-review-card-title]").textContent = todayStamped
-        ? "重温完这篇旧文，记录一次复习"
-        : "重温完这篇旧文，为今天盖章"
-      cardButton.querySelector("span").textContent = todayStamped ? "记录今日复习" : "完成复习并打卡"
-    }
   }
 
   const content = reader.querySelector("[data-article-text]")
@@ -1118,27 +1108,27 @@ async function showArticleImport(code) {
   panel.querySelector("[data-import-meta]").textContent = [article.source, date, readTime(article)].filter(Boolean).join("  ·  ")
   panel.querySelector("[data-import-preview]").hidden = false
   if (saved) button.textContent = "阅读已收藏的文章"
-  status.textContent = saved ? "这篇文章已在你的收藏里。" : "文章及附带的阅读理解题目会一起存入。"
+  status.textContent = saved
+    ? "这篇文章已在你的收藏里。继续会补充缺少的复习和打卡记录。"
+    : "文章及附带的阅读理解题目会一起存入。"
   button.hidden = false
   button.addEventListener("click", async () => {
     button.disabled = true
-    if (!saved) {
-      try {
-        await importJournal(backup)
-      } catch {
-        status.textContent = "暂时无法存入文章，请重试。"
-        button.disabled = false
-        return
-      }
-      updates.postMessage("journal-changed")
+    try {
+      await importJournal(backup)
+    } catch {
+      status.textContent = "暂时无法存入文章，请重试。"
+      button.disabled = false
+      return
     }
+    updates.postMessage("journal-changed")
     if (!panel.isConnected) return
     await openTransferredArticle(article.id, true)
     if (!saved) showToast("文章已导入")
   })
 }
 
-function render() {
+function render({ preserveReader = false } = {}) {
   if (!ready) return
   const { page, id, code } = route()
   const article = page === "reader" ? findArticle(id) : undefined
@@ -1161,9 +1151,18 @@ function render() {
     if (link.dataset.nav === (page === "reader" ? "library" : page)) link.setAttribute("aria-current", "page")
     else link.removeAttribute("aria-current")
   }
+  if (preserveReader && article && renderedArticle?.id === article.id
+    && ["day", "title", "text", "source", "url"].every(key => renderedArticle[key] === article[key])
+    && JSON.stringify([renderedArticle.quiz, renderedArticle.vocabulary]) === JSON.stringify([article.quiz, article.vocabulary])) {
+    renderedArticle = article
+    updateReaderStatus(main.querySelector(".reader"), article)
+    updateReadingProgress()
+    return
+  }
   const search = main.querySelector("[data-search]")?.value
   disposeVocabulary?.()
   disposeVocabulary = undefined
+  renderedArticle = article
   main.replaceChildren()
   if (page === "desk") showDesk()
   if (page === "library") showLibrary(search)
@@ -1185,9 +1184,7 @@ function refreshDate(renderView = true) {
   if (today === day) return
   if (calendarYear === Number(today.slice(0, 4))) calendarYear = Number(day.slice(0, 4))
   today = day
-  if (!renderView) return
-  if (route().page === "reader") renderDate()
-  else render()
+  if (renderView) render({ preserveReader: true })
 }
 
 async function refreshJournal() {
@@ -1399,7 +1396,7 @@ reviewSearchClear.addEventListener("click", () => {
 
 function celebrate(article, { kind = "read", day = article.day, stayInReader = false } = {}) {
   if (!stayInReader && route().page !== "desk") history.pushState(null, "", "#desk")
-  render()
+  render({ preserveReader: stayInReader })
   main.querySelector('.calendar-day[aria-current="date"]')?.scrollIntoView({ block: "nearest" })
   const isReview = kind === "review"
   stampDialog.classList.toggle("is-review-stamp", isReview)
@@ -1450,7 +1447,7 @@ async function completeArticleReview(articleId, { fromDialog = false } = {}) {
     return
   }
   if (result.alreadyReviewed) {
-    render()
+    render({ preserveReader: true })
     showToast("今天已经复习过这篇文章了")
     return
   }
@@ -1461,7 +1458,7 @@ async function completeArticleReview(articleId, { fromDialog = false } = {}) {
       stayInReader: !fromDialog && route().page === "reader"
     })
   } else {
-    render()
+    render({ preserveReader: true })
     showToast("已完成复习打卡", fromDialog ? result.article : undefined)
   }
 }
@@ -1686,7 +1683,7 @@ backupFile.addEventListener("change", async () => {
   try {
     backup = JSON.parse(await file.text())
     if (!backupDialog.open) return
-    if (!isJournalBackup(backup) || (backup.articleTransfer && backup.articles.length !== 1)) {
+    if (!isJournalBackup(backup)) {
       throw new TypeError("Invalid journal backup")
     }
     singleArticle = Boolean(backup.articleTransfer)
@@ -1705,7 +1702,7 @@ backupFile.addEventListener("change", async () => {
   updates.postMessage("journal-changed")
   if (singleArticle) {
     await openTransferredArticle(backup.articles[0].id)
-    showToast("文章已导入")
+    showToast("单篇文件导入完成")
     return
   }
   await loadAndRender()
@@ -1791,8 +1788,11 @@ async function loadAndRender() {
   try {
     await refreshJournal()
     ready = true
-    render()
+    render({ preserveReader: true })
   } catch {
+    disposeVocabulary?.()
+    disposeVocabulary = undefined
+    renderedArticle = undefined
     main.replaceChildren()
     message(main, "无法打开本地收藏", "请检查浏览器是否允许此网站使用存储，然后刷新页面。")
   }

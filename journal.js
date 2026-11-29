@@ -269,6 +269,28 @@ function addMissing(store, entries, key) {
   }
 }
 
+function importArticleTransfer(articles, checkins, backup) {
+  const [incoming] = backup.articles
+  const request = articles.get(incoming.id)
+  request.onsuccess = () => {
+    let article = request.result
+    if (article) {
+      const reviews = article.reviews ?? []
+      const days = new Set(reviews.map(review => review.day))
+      const missing = (incoming.reviews ?? []).filter(review => review.day > article.day && !days.has(review.day))
+      if (missing.length) {
+        article = { ...article, reviews: [...reviews, ...missing].sort((a, b) => a.day.localeCompare(b.day)) }
+        articles.put(article)
+      }
+    } else {
+      article = incoming
+      articles.add(article)
+    }
+    const relatedDays = new Set([article.day, ...(article.reviews ?? []).map(review => review.day)])
+    addMissing(checkins, backup.checkins.filter(stamp => relatedDays.has(stamp.day)), "day")
+  }
+}
+
 function replaceEntries(store, entries) {
   const request = store.clear()
   request.onsuccess = () => {
@@ -279,6 +301,7 @@ function replaceEntries(store, entries) {
 export function isJournalBackup(backup) {
   return backup?.format === backupFormat && backup.version === 1
     && Array.isArray(backup.articles) && backup.articles.every(validArticle)
+    && (!backup.articleTransfer || backup.articles.length === 1)
     && Array.isArray(backup.checkins)
     && backup.checkins.every(validCheckin)
 }
@@ -292,6 +315,8 @@ export async function importJournal(backup, { replace = false } = {}) {
   if (replace) {
     replaceEntries(articles, backup.articles)
     replaceEntries(checkins, backup.checkins)
+  } else if (backup.articleTransfer) {
+    importArticleTransfer(articles, checkins, backup)
   } else {
     addMissing(articles, backup.articles, "id")
     addMissing(checkins, backup.checkins, "day")
