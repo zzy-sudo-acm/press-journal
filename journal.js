@@ -109,6 +109,60 @@ export async function saveArticle(draft) {
   return { article, stamped }
 }
 
+export async function reviewArticle(id) {
+  const db = await openJournal()
+  const transaction = db.transaction(["articles", "checkins"], "readwrite")
+  const now = new Date()
+  const day = localDay(now)
+  const reviewedAt = now.toISOString()
+  const articles = transaction.objectStore("articles")
+  const checkins = transaction.objectStore("checkins")
+  const existingArticle = articles.get(id)
+  let updated
+  let stamped = false
+  let alreadyReviewed = false
+  let rejection
+
+  existingArticle.onsuccess = () => {
+    const article = existingArticle.result
+    if (!article) {
+      rejection = new Error("Article not found")
+      transaction.abort()
+      return
+    }
+    if (article.day >= day) {
+      rejection = new RangeError("Only previous articles can be reviewed")
+      transaction.abort()
+      return
+    }
+    const existingReviews = article.reviews ?? []
+    if (existingReviews.some(entry => entry.day === day)) {
+      updated = article
+      alreadyReviewed = true
+      return
+    }
+    updated = {
+      ...article,
+      reviews: [...existingReviews, { day, reviewedAt }].sort((a, b) => a.day.localeCompare(b.day))
+    }
+    const existingCheckin = checkins.get(day)
+    existingCheckin.onsuccess = () => {
+      if (!existingCheckin.result) {
+        checkins.add({ day, createdAt: reviewedAt, kind: "review" })
+        stamped = true
+      }
+      articles.put(updated)
+    }
+  }
+
+  try {
+    await transactionFinished(transaction)
+  } catch (error) {
+    throw rejection ?? error
+  }
+  return { article: updated, day, stamped, alreadyReviewed }
+}
+
 export async function updateArticle(id, draft) {
   const db = await openJournal()
   const transaction = db.transaction("articles", "readwrite")
@@ -174,6 +228,22 @@ function validVocabulary(vocabulary) {
   return true
 }
 
+function validReviews(reviews, articleDay) {
+  if (!Array.isArray(reviews)) return false
+  const days = new Set()
+  for (const entry of reviews) {
+    if (!entry || !validDay(entry.day) || entry.day <= articleDay
+      || !validTimestamp(entry.reviewedAt) || days.has(entry.day)) return false
+    days.add(entry.day)
+  }
+  return true
+}
+
+function validCheckin(stamp) {
+  return stamp && validDay(stamp.day) && validTimestamp(stamp.createdAt)
+    && (stamp.kind === undefined || stamp.kind === "read" || stamp.kind === "review")
+}
+
 function validArticle(article) {
   return article && typeof article.id === "string" && /^[\w-]{1,80}$/.test(article.id)
     && article.id !== "sample"
@@ -184,6 +254,7 @@ function validArticle(article) {
     && (article.quiz === undefined || validQuiz(article.quiz))
     && (article.vocabulary === undefined || validVocabulary(article.vocabulary))
     && validDay(article.day) && validTimestamp(article.savedAt)
+    && (article.reviews === undefined || validReviews(article.reviews, article.day))
 }
 
 function addMissing(store, entries, key) {
@@ -209,7 +280,7 @@ export function isJournalBackup(backup) {
   return backup?.format === backupFormat && backup.version === 1
     && Array.isArray(backup.articles) && backup.articles.every(validArticle)
     && Array.isArray(backup.checkins)
-    && backup.checkins.every(stamp => stamp && validDay(stamp.day) && validTimestamp(stamp.createdAt))
+    && backup.checkins.every(validCheckin)
 }
 
 export async function importJournal(backup, { replace = false } = {}) {

@@ -7,8 +7,8 @@
     <meta name="theme-color" content="#f6f2ea">
     <title>外刊日课</title>
     <link rel="icon" href="./assets/mark.svg?v=2" type="image/svg+xml">
-    <link rel="stylesheet" href="./styles.css?v=11">
-    <script type="module" src="./app.js?v=18"></script>
+    <link rel="stylesheet" href="./styles.css?v=12">
+    <script type="module" src="./app.js?v=19"></script>
   </head>
   <body>
     <svg class="icon-library" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
@@ -39,6 +39,7 @@
       <symbol id="i-focus-exit" viewBox="0 0 24 24"><path d="M9 4v3a2 2 0 0 1-2 2H4M20 9h-3a2 2 0 0 1-2-2V4M15 20v-3a2 2 0 0 1 2-2h3M4 15h3a2 2 0 0 1 2 2v3"/></symbol>
       <symbol id="i-spark" viewBox="0 0 24 24"><path d="M12 3.5 14 9l5.5 2-5.5 2-2 5.5L10 13l-5.5-2L10 9l2-5.5Z"/></symbol>
       <symbol id="i-flame" viewBox="0 0 24 24"><path d="M12 3.5c1.5 2.7 5.5 5 5.5 10a5.5 5.5 0 1 1-11 0c0-2.1.9-3.9 2-5.2.3 1.4 1.2 2.2 2.2 2.2-.3-2.6.2-5 1.3-7Z"/></symbol>
+      <symbol id="i-review" viewBox="0 0 24 24"><path d="M4.5 12a7.5 7.5 0 1 0 1.4-4.4L4.5 9M4.5 5v4h4"/></symbol>
     </svg>
 
     <aside class="sidebar" id="sidebar" aria-label="外刊日课导航">
@@ -95,11 +96,12 @@
         <div class="cover-copy">
           <div class="cover-eyebrow" data-desk-eyebrow>晨光书桌 · DAILY EDITION</div>
           <h1 id="desk-title" data-desk-heading>今天读了什么？</h1>
-          <p data-desk-subtitle>收藏一篇外刊，为今天盖一枚章。</p>
+          <p data-desk-subtitle>收藏一篇外刊，或复习一篇旧文，为今天盖一枚章。</p>
           <div class="article-actions" data-article-actions></div>
           <dl class="desk-metrics" data-desk-metrics>
             <div><dt>累计收藏</dt><dd><strong data-metric-articles>0</strong> 篇</dd></div>
             <div><dt>本月打卡</dt><dd><strong data-metric-month>0</strong> 天</dd></div>
+            <div><dt>累计复习</dt><dd><strong data-metric-reviews>0</strong> 次</dd></div>
             <div><dt>累计阅读</dt><dd><strong data-metric-minutes>0</strong> 分钟</dd></div>
           </dl>
         </div>
@@ -162,7 +164,7 @@
 
     <template id="archive-day">
       <section class="archive-day">
-        <h3 class="archive-date" tabindex="-1"><time></time><span class="day-streak" data-day-streak hidden></span></h3>
+        <h3 class="archive-date" tabindex="-1"><time></time><span class="day-streak" data-day-streak hidden></span><span class="review-tag" data-day-review hidden><svg class="icon" aria-hidden="true"><use href="#i-review"/></svg>复习</span></h3>
         <div class="paper article-list"></div>
       </section>
     </template>
@@ -185,7 +187,7 @@
     <template id="calendar-view">
       <section aria-labelledby="calendar-title">
         <div class="screen-heading">
-          <div><h1 id="calendar-title">打卡日历</h1><p>每天收藏第一篇文章时，日历会自动盖章。</p></div>
+          <div><h1 id="calendar-title">打卡日历</h1><p>每天收藏新文章或复习一篇旧文时，日历会自动盖章。</p></div>
           <div class="article-actions" data-article-actions></div>
         </div>
         <div class="paper calendar-page">
@@ -224,6 +226,7 @@
         <div class="reader-tools">
           <a class="text-link back-link" href="#library"><svg class="icon" aria-hidden="true"><use href="#i-prev"/></svg>文章收藏</a>
           <div class="reader-actions">
+            <button type="button" class="button secondary compact review-action-button" data-action="review-article" hidden><svg class="icon" aria-hidden="true"><use href="#i-review"/></svg><span>复习打卡</span></button>
             <button type="button" class="button secondary compact focus-button" data-action="toggle-focus" aria-pressed="false" title="专注阅读模式"><svg class="icon" aria-hidden="true"><use href="#i-focus"/></svg><span>专注</span></button>
             <button type="button" class="button secondary compact transfer-button" data-action="transfer"><svg class="icon" aria-hidden="true"><use href="#i-phone"/></svg>传到手机</button>
             <button type="button" class="button secondary compact" data-action="edit"><svg class="icon" aria-hidden="true"><use href="#i-edit"/></svg>编辑</button>
@@ -266,6 +269,7 @@
             <div class="article-kicker" data-article-kicker hidden>
               <span class="article-source-pill" data-article-publisher></span>
               <span class="article-streak-pill" data-article-streak hidden></span>
+              <span class="review-tag article-review-pill" data-article-review hidden><svg class="icon" aria-hidden="true"><use href="#i-review"/></svg><span>复习</span></span>
             </div>
             <h1 data-article-title dir="auto"></h1>
             <div class="article-byline">
@@ -318,6 +322,19 @@
               <button type="button" class="text-link quiz-edit" data-action="edit-quiz"></button>
             </div>
           </details>
+          <section class="article-review-card" data-article-review-card hidden aria-labelledby="reader-review-heading">
+            <div class="review-card-copy">
+              <div class="review-card-kicker">
+                <span class="review-tag"><svg class="icon" aria-hidden="true"><use href="#i-review"/></svg>复习</span>
+                <span class="review-card-count" data-review-card-count hidden></span>
+              </div>
+              <h2 id="reader-review-heading" data-review-card-title>重温完这篇旧文，为今天盖章</h2>
+              <p data-review-card-meta></p>
+            </div>
+            <button type="button" class="button primary review-card-button" data-action="review-article">
+              <svg class="icon" aria-hidden="true"><use href="#i-review"/></svg><span>完成复习并打卡</span>
+            </button>
+          </section>
         </article>
         <div class="reader-float" data-reader-float hidden>
           <button type="button" class="float-pill" data-action="jump-quiz" hidden><svg class="icon" aria-hidden="true"><use href="#i-quiz"/></svg><span>做题</span></button>
@@ -346,7 +363,33 @@
     <template id="article-actions">
       <button type="button" class="button primary" data-action="import-link"><svg class="icon" aria-hidden="true"><use href="#i-link"/></svg>链接导入</button>
       <button type="button" class="button secondary" data-action="new"><svg class="icon" aria-hidden="true"><use href="#i-plus"/></svg>粘贴文章</button>
+      <button type="button" class="button secondary review-trigger" data-action="open-review"><svg class="icon" aria-hidden="true"><use href="#i-review"/></svg>复习打卡</button>
     </template>
+
+    <dialog id="review-dialog" class="dialog editor-dialog review-dialog" aria-labelledby="review-dialog-title">
+      <div class="dialog-header">
+        <div>
+          <div class="review-dialog-heading">
+            <h2 id="review-dialog-title">复习旧文打卡</h2>
+            <span class="review-tag"><svg class="icon" aria-hidden="true"><use href="#i-review"/></svg>复习</span>
+          </div>
+          <p id="review-dialog-hint">选择一篇以前收藏的文章重温，完成即可为今天盖上「复习」章。</p>
+        </div>
+        <button type="button" class="icon-button" data-action="close" aria-label="关闭"><svg class="icon" aria-hidden="true"><use href="#i-close"/></svg></button>
+      </div>
+      <div class="review-dialog-search" id="review-search-wrap" hidden>
+        <label class="search-box">
+          <svg class="icon" aria-hidden="true"><use href="#i-search"/></svg>
+          <input id="review-search" type="search" placeholder="搜索以前收藏的标题或来源" aria-label="搜索可复习的旧文">
+          <button type="button" class="search-clear" id="review-search-clear" aria-label="清空搜索" hidden><svg class="icon" aria-hidden="true"><use href="#i-close"/></svg></button>
+        </label>
+      </div>
+      <div class="review-dialog-body" id="review-list"></div>
+      <p class="form-error" id="review-error" role="alert" hidden></p>
+      <div class="dialog-footer">
+        <button type="button" class="button secondary" data-action="close">关闭</button>
+      </div>
+    </dialog>
 
     <dialog id="transfer-dialog" class="dialog transfer-dialog" aria-labelledby="transfer-title">
       <div class="dialog-header">
@@ -462,9 +505,13 @@
           <span data-seal-date></span>
         </div>
       </div>
+      <div class="stamp-tag-wrap" data-stamp-tag hidden>
+        <span class="review-tag"><svg class="icon" aria-hidden="true"><use href="#i-review"/></svg>复习</span>
+      </div>
       <h2 id="stamp-title">今日已盖章</h2>
       <p class="stamp-count">已连续打卡 <strong data-celebration-streak></strong> 天</p>
-      <a class="button primary" data-stamp-article>阅读刚收藏的文章<svg class="icon" aria-hidden="true"><use href="#i-arrow"/></svg></a>
+      <p class="stamp-note" data-stamp-note hidden></p>
+      <a class="button primary" data-stamp-article><span>阅读刚收藏的文章</span><svg class="icon" aria-hidden="true"><use href="#i-arrow"/></svg></a>
     </dialog>
 
     <dialog id="backup-dialog" class="dialog backup-dialog" aria-labelledby="backup-title">

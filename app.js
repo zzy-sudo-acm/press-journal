@@ -1,8 +1,8 @@
 import {
   deleteArticle, exportJournal, importJournal, isJournalBackup, loadJournal, localDay, mondayOf,
-  readingStats, readingStreaks, safeSourceUrl, saveArticle, shiftDay, updateArticle
-} from "./journal.js?v=7"
-import { articleBackup, createTransferLink, readTransferLink } from "./transfer.js?v=7"
+  readingStats, readingStreaks, reviewArticle, safeSourceUrl, saveArticle, shiftDay, updateArticle
+} from "./journal.js?v=8"
+import { articleBackup, createTransferLink, readTransferLink } from "./transfer.js?v=8"
 import { restoreReadingAfterUpdate, watchForSiteUpdates } from "./release.js?v=4"
 import { cleanPublisherText, fetchPublicArticle, identifyArticleLink, publishers } from "./link-import.js?v=12"
 import { readQuizEditor, setQuizEditor, showQuiz } from "./quiz.js?v=2"
@@ -76,10 +76,20 @@ const transferDialog = document.querySelector("#transfer-dialog")
 const transferLink = document.querySelector("#transfer-link")
 const transferStatus = document.querySelector("#transfer-status")
 const copyTransfer = document.querySelector("#copy-transfer")
+const reviewDialog = document.querySelector("#review-dialog")
+const reviewDialogHint = document.querySelector("#review-dialog-hint")
+const reviewSearchWrap = document.querySelector("#review-search-wrap")
+const reviewSearch = document.querySelector("#review-search")
+const reviewSearchClear = document.querySelector("#review-search-clear")
+const reviewList = document.querySelector("#review-list")
+const reviewError = document.querySelector("#review-error")
 const toast = document.querySelector("#toast")
 const mobileReader = matchMedia("(max-width: 700px)")
 const dateFormat = new Intl.DateTimeFormat("zh-CN", {
   month: "long", day: "numeric", weekday: "short", timeZone: "UTC"
+})
+const shortDateFormat = new Intl.DateTimeFormat("zh-CN", {
+  month: "long", day: "numeric", timeZone: "UTC"
 })
 const archiveDateFormat = new Intl.DateTimeFormat("zh-CN", {
   year: "numeric", month: "long", day: "numeric", timeZone: "UTC"
@@ -95,6 +105,7 @@ let today = localDay()
 let calendarYear = Number(today.slice(0, 4))
 let editingId = null
 let deletingId = null
+let reviewingId = null
 let toastTimeout
 let ready = false
 let pendingTransfer
@@ -193,6 +204,53 @@ function dateText(day, formatter = dateFormat) {
     .trim()
 }
 
+function compactDateText(day) {
+  return dateText(day, day.slice(0, 4) === today.slice(0, 4) ? shortDateFormat : archiveDateFormat)
+}
+
+function articleReviews(article) {
+  return article?.reviews ?? []
+}
+
+function reviewedOnDay(article, day) {
+  return articleReviews(article).some(entry => entry.day === day)
+}
+
+function totalReviewCount() {
+  return journal.articles.reduce((sum, article) => sum + articleReviews(article).length, 0)
+}
+
+function checkinByDay(day) {
+  return journal.checkins.find(stamp => stamp.day === day)
+}
+
+function reviewsOnDay(day) {
+  const items = []
+  for (const article of journal.articles) {
+    const entry = articleReviews(article).find(record => record.day === day)
+    if (entry) items.push({ article, reviewedAt: entry.reviewedAt })
+  }
+  return items.sort((a, b) => Date.parse(b.reviewedAt) - Date.parse(a.reviewedAt))
+}
+
+function isReviewOnlyDay(day) {
+  const stamp = checkinByDay(day)
+  if (!stamp) return false
+  if (journal.articles.some(article => article.day === day)) return false
+  return stamp.kind === "review" || reviewsOnDay(day).length > 0
+}
+
+function hasReviewOnDay(day) {
+  return checkinByDay(day)?.kind === "review" || reviewsOnDay(day).length > 0
+}
+
+function createReviewTag(label = "复习", symbol = "review") {
+  const tag = document.createElement("span")
+  tag.className = "review-tag"
+  tag.append(icon(symbol), label)
+  return tag
+}
+
 function countWords(text, source = "") {
   const cleaned = cleanPublisherText(text, source).trim()
   if (!cleaned) return 0
@@ -250,8 +308,9 @@ function message(container, heading, body, symbol = "book") {
   container.append(row)
 }
 
-function articleRow(article) {
+function articleRow(article, { reviewDay } = {}) {
   const row = view("article-row")
+  const rowElement = row.querySelector(".article-row")
   const link = row.querySelector("a")
   const title = row.querySelector("[data-row-title]")
   const excerpt = row.querySelector("[data-row-excerpt]")
@@ -278,13 +337,21 @@ function articleRow(article) {
 
   if (article.id === sample.id) {
     title.lang = "en"
-    link.parentElement.classList.add("sample-row")
+    rowElement.classList.add("sample-row")
     remove.hidden = true
   } else {
     if (!/\p{Script=Han}/u.test(article.title)) title.lang = "en"
-    remove.dataset.articleId = article.id
-    remove.setAttribute("aria-label", `删除文章：${article.title}`)
+    if (reviewDay) {
+      rowElement.classList.add("is-review-row")
+      remove.hidden = true
+    } else {
+      remove.dataset.articleId = article.id
+      remove.setAttribute("aria-label", `删除文章：${article.title}`)
+    }
   }
+
+  const reviews = articleReviews(article)
+  if (reviewDay) meta.append(createReviewTag("复习"))
 
   const words = countWords(article.text, article.source)
   const parts = []
@@ -293,6 +360,11 @@ function articleRow(article) {
     src.className = "meta-source"
     src.textContent = article.source
     parts.push(src)
+  }
+  if (reviewDay) {
+    const origin = document.createElement("span")
+    origin.textContent = `原收藏于 ${compactDateText(article.day)}`
+    parts.push(origin)
   }
   const timeSpan = document.createElement("span")
   timeSpan.textContent = words ? `${words} 词 · ${readTime(article)}` : readTime(article)
@@ -307,6 +379,15 @@ function articleRow(article) {
     }
     meta.append(node)
   })
+  if (!reviewDay && reviews.length) {
+    meta.append(createReviewTag("复习"))
+    if (reviews.length > 1) {
+      const count = document.createElement("span")
+      count.className = "meta-review-count"
+      count.textContent = `已复习 ${reviews.length} 次`
+      meta.append(count)
+    }
+  }
   if (article.quiz?.length) {
     const pill = document.createElement("span")
     pill.className = "meta-quiz-pill"
@@ -316,7 +397,7 @@ function articleRow(article) {
   return row
 }
 
-function showArticles(container, articles, query = "", hasFilter = false) {
+function showArticles(container, articles, query = "", hasFilter = false, { includeReviews = false } = {}) {
   container.replaceChildren()
   if (!articles.length) {
     const list = document.createElement("div")
@@ -331,10 +412,23 @@ function showArticles(container, articles, query = "", hasFilter = false) {
     return
   }
 
-  const grouped = new Map()
+  const timeline = []
   for (const article of articles) {
-    if (!grouped.has(article.day)) grouped.set(article.day, [])
-    grouped.get(article.day).push(article)
+    timeline.push({ kind: "saved", day: article.day, sortAt: Date.parse(article.savedAt), article })
+    if (includeReviews) {
+      for (const review of articleReviews(article)) {
+        timeline.push({ kind: "review", day: review.day, sortAt: Date.parse(review.reviewedAt), article })
+      }
+    }
+  }
+  if (includeReviews) {
+    timeline.sort((a, b) => b.day.localeCompare(a.day) || b.sortAt - a.sortAt)
+  }
+
+  const grouped = new Map()
+  for (const entry of timeline) {
+    if (!grouped.has(entry.day)) grouped.set(entry.day, [])
+    grouped.get(entry.day).push(entry)
   }
   const streaks = readingStreaks(checkedDays())
   for (const [day, entries] of grouped) {
@@ -349,7 +443,12 @@ function showArticles(container, articles, query = "", hasFilter = false) {
       label.textContent = `连续第 ${run} 天`
       label.hidden = false
     }
-    group.querySelector(".article-list").append(...entries.map(articleRow))
+    if (includeReviews && entries.every(entry => entry.kind === "review")) {
+      group.querySelector("[data-day-review]").hidden = false
+    }
+    group.querySelector(".article-list").append(
+      ...entries.map(entry => articleRow(entry.article, entry.kind === "review" ? { reviewDay: day } : {}))
+    )
     container.append(group)
   }
 }
@@ -362,9 +461,11 @@ function updateSidebarPulse() {
   const days = checkedDays()
   const stats = readingStats(days, today)
   const stamped = days.has(today)
+  const reviewOnlyToday = isReviewOnlyDay(today)
   sidebarPulse.classList.toggle("is-stamped", stamped)
-  sidebarPulseTitle.textContent = stamped ? "今日已盖章" : "今日待盖章"
-  sidebarPulseSub.textContent = stats.current > 0 ? `连续打卡 ${stats.current} 天` : "保存一篇文章开始打卡"
+  sidebarPulse.classList.toggle("is-review", reviewOnlyToday)
+  sidebarPulseTitle.textContent = !stamped ? "今日待盖章" : reviewOnlyToday ? "今日已复习打卡" : "今日已盖章"
+  sidebarPulseSub.textContent = stats.current > 0 ? `连续打卡 ${stats.current} 天` : "保存或复习一篇文章开始打卡"
 }
 
 function buildWeekStrip(container, days) {
@@ -373,14 +474,17 @@ function buildWeekStrip(container, days) {
   container.replaceChildren()
   labels.forEach((label, offset) => {
     const day = shiftDay(start, offset)
+    const checked = days.has(day)
+    const reviewOnly = isReviewOnlyDay(day)
     const item = document.createElement("div")
     item.className = "week-dot"
-    if (days.has(day)) item.classList.add("is-checked")
+    if (checked) item.classList.add("is-checked")
+    if (reviewOnly) item.classList.add("is-review")
     if (day === today) item.classList.add("is-today")
     if (day > today) item.classList.add("is-future")
-    item.title = `${dateText(day)} · ${days.has(day) ? "已盖章" : day > today ? "未到" : "未盖章"}`
+    item.title = `${dateText(day)} · ${reviewOnly ? "复习打卡" : checked ? "已盖章" : day > today ? "未到" : "未盖章"}`
     const dot = document.createElement("i")
-    if (days.has(day)) dot.append(icon("check"))
+    if (checked) dot.append(icon("check"))
     const text = document.createElement("span")
     text.textContent = label
     item.append(dot, text)
@@ -400,14 +504,20 @@ function calendarCell(day, checked, selected) {
   cell.type = "button"
   cell.dataset.day = day
   cell.tabIndex = selected ? 0 : -1
-  const count = journal.articles.filter(a => a.day === day).length
-  const extra = count > 0 ? ` · ${count} 篇` : ""
-  cell.title = `${dateText(day)} · ${checked ? "已盖章" : "未盖章"}${extra}`
+  const newCount = journal.articles.filter(a => a.day === day).length
+  const reviewCount = reviewsOnDay(day).length
+  const reviewOnly = isReviewOnlyDay(day)
+  const details = []
+  if (newCount > 0) details.push(`${newCount} 篇新篇`)
+  if (reviewCount > 0) details.push(`复习 ${reviewCount} 篇`)
+  const status = !checked ? "未盖章" : reviewOnly ? "复习打卡" : "已盖章"
+  cell.title = [dateText(day), status, ...details].join(" · ")
   cell.setAttribute("aria-label", cell.title)
   cell.setAttribute("aria-pressed", String(selected))
   if (day === today) cell.setAttribute("aria-current", "date")
   if (checked) {
     cell.classList.add("checked")
+    if (reviewOnly) cell.classList.add("is-review")
     cell.append(icon("check"))
   }
   return cell
@@ -430,7 +540,7 @@ function jumpToArchiveDay(calendar, day) {
   archive.querySelector(".is-targeted")?.classList.remove("is-targeted")
   const group = archive.querySelector(`[data-archive-day="${day}"]`)
   if (!group) {
-    calendar.querySelector(".calendar-caption").textContent += " · 当天无收藏"
+    calendar.querySelector(".calendar-caption").textContent += " · 当天无记录"
     return
   }
   group.classList.add("is-targeted")
@@ -443,29 +553,38 @@ function renderCalendarDayDrawer(day) {
   const drawer = main.querySelector("[data-calendar-day-drawer]")
   if (!drawer) return
   const days = checkedDays()
-  const entries = journal.articles.filter(article => article.day === day)
+  const newEntries = journal.articles.filter(article => article.day === day)
+  const reviewEntries = reviewsOnDay(day)
   const stamped = days.has(day)
+  const reviewOnly = isReviewOnlyDay(day)
+  const hasReview = hasReviewOnDay(day)
   drawer.replaceChildren()
 
   const header = document.createElement("div")
   header.className = "drawer-header"
   const heading = document.createElement("h3")
   heading.textContent = dateText(day, archiveDateFormat)
+  const badges = document.createElement("div")
+  badges.className = "drawer-badges"
+  if (hasReview) badges.append(createReviewTag("复习"))
   const badge = document.createElement("span")
-  badge.className = `drawer-badge${stamped ? " is-stamped" : ""}`
-  badge.textContent = stamped ? "已盖章" : "未盖章"
-  header.append(heading, badge)
+  badge.className = `drawer-badge${stamped ? " is-stamped" : ""}${reviewOnly ? " is-review" : ""}`
+  badge.textContent = !stamped ? "未盖章" : reviewOnly ? "已复习盖章" : "已盖章"
+  badges.append(badge)
+  header.append(heading, badges)
   drawer.append(header)
 
-  if (!entries.length) {
+  if (!newEntries.length && !reviewEntries.length) {
     const empty = document.createElement("p")
     empty.className = "drawer-empty"
-    empty.textContent = stamped ? "当天已打卡盖章，文章已从书架移除。" : "这一天没有收藏文章。"
+    empty.textContent = stamped
+      ? (reviewOnly ? "当天已通过复习旧文打卡盖章，原文章已从书架移除。" : "当天已打卡盖章，文章已从书架移除。")
+      : "这一天没有收藏或复习记录。"
     drawer.append(empty)
   } else {
     const list = document.createElement("div")
     list.className = "drawer-articles"
-    for (const article of entries) {
+    for (const article of newEntries) {
       const link = document.createElement("a")
       link.className = "drawer-article-link"
       link.href = `#read/${article.id}`
@@ -475,6 +594,21 @@ function renderCalendarDayDrawer(day) {
       const meta = document.createElement("span")
       meta.textContent = [article.source, readTime(article)].filter(Boolean).join(" · ")
       link.append(title, meta)
+      list.append(link)
+    }
+    for (const { article } of reviewEntries) {
+      const link = document.createElement("a")
+      link.className = "drawer-article-link is-review-entry"
+      link.href = `#read/${article.id}`
+      const head = document.createElement("div")
+      head.className = "drawer-article-head"
+      const title = document.createElement("strong")
+      title.dir = "auto"
+      title.textContent = article.title
+      head.append(createReviewTag("复习"), title)
+      const meta = document.createElement("span")
+      meta.textContent = [article.source, `原收藏于 ${compactDateText(article.day)}`, readTime(article)].filter(Boolean).join(" · ")
+      link.append(head, meta)
       list.append(link)
     }
     drawer.append(list)
@@ -533,11 +667,11 @@ function buildCalendar(container, days, year) {
   caption.className = "calendar-caption"
   caption.setAttribute("aria-live", "polite")
   caption.textContent = annual
-    ? `${[...days].filter(day => day.startsWith(String(year)) && day <= today).length} 天已盖章 · 点击任意日期查看当日收藏`
+    ? `${[...days].filter(day => day.startsWith(String(year)) && day <= today).length} 天已盖章 · 点击任意日期查看当日记录`
     : "最近 12 周 · 点击日期定位文章"
   const legend = document.createElement("span")
   legend.className = "calendar-legend"
-  legend.innerHTML = '<i></i>未盖章<i class="checked"></i>已盖章'
+  legend.innerHTML = '<i></i>未盖章<i class="checked"></i>新篇<i class="checked is-review"></i>复习'
   footer.append(caption, legend)
   container.replaceChildren(viewport, footer)
   container.addEventListener("click", event => {
@@ -569,30 +703,41 @@ function showDesk() {
   const days = checkedDays()
   const stats = readingStats(days, today)
   const stamped = days.has(today)
+  const reviewOnlyToday = isReviewOnlyDay(today)
   const greeting = greetingCopy()
 
   const eyebrow = main.querySelector("[data-desk-eyebrow]")
   const heading = main.querySelector("[data-desk-heading]")
   const subtitle = main.querySelector("[data-desk-subtitle]")
-  eyebrow.textContent = stamped ? `今日已盖章 · 连续第 ${stats.current} 天` : greeting.eyebrow
+  eyebrow.textContent = !stamped
+    ? greeting.eyebrow
+    : reviewOnlyToday
+      ? `今日已盖章 · 复习 · 连续第 ${stats.current} 天`
+      : `今日已盖章 · 连续第 ${stats.current} 天`
   eyebrow.classList.toggle("is-stamped", stamped)
-  heading.textContent = stamped ? "今日外刊已归档" : greeting.heading
-  subtitle.textContent = stamped
-    ? "今日外刊日课已完成，保持这份从容的阅读节奏。"
-    : "收藏一篇英语外刊，在阅读日历上为今天盖一枚章。"
+  eyebrow.classList.toggle("is-review", reviewOnlyToday)
+  heading.textContent = !stamped ? greeting.heading : reviewOnlyToday ? "今日复习已归档" : "今日外刊已归档"
+  subtitle.textContent = !stamped
+    ? "收藏一篇英语外刊，或复习一篇旧文，在阅读日历上为今天盖一枚章。"
+    : reviewOnlyToday
+      ? "温故而知新，今日复习打卡已完成。"
+      : "今日外刊日课已完成，保持这份从容的阅读节奏。"
 
   const monthPrefix = today.slice(0, 7)
   const monthDays = [...days].filter(day => day.startsWith(monthPrefix) && day <= today).length
   const totalMinutes = journal.articles.reduce((sum, article) => sum + readMinutes(article), 0)
   main.querySelector("[data-metric-articles]").textContent = journal.articles.length
   main.querySelector("[data-metric-month]").textContent = monthDays
+  main.querySelector("[data-metric-reviews]").textContent = totalReviewCount()
   main.querySelector("[data-metric-minutes]").textContent = totalMinutes
 
-  showArticles(main.querySelector("[data-recent]"), journal.articles)
+  showArticles(main.querySelector("[data-recent]"), journal.articles, "", false, { includeReviews: true })
   main.querySelector("[data-streak]").textContent = stats.current
   if (stamped) {
-    main.querySelector("[data-today-stamp]").classList.add("is-stamped")
-    main.querySelector("[data-today-status]").textContent = "今日已盖章"
+    const todayStamp = main.querySelector("[data-today-stamp]")
+    todayStamp.classList.add("is-stamped")
+    if (reviewOnlyToday) todayStamp.classList.add("is-review")
+    main.querySelector("[data-today-status]").textContent = reviewOnlyToday ? "今日已复习" : "今日已盖章"
   }
   buildWeekStrip(main.querySelector("[data-week-strip]"), days)
   buildCalendar(main.querySelector("[data-calendar]"), days)
@@ -601,8 +746,10 @@ function showDesk() {
 function showLibrary(search = "") {
   main.append(view("library-view"))
   const totalWords = journal.articles.reduce((sum, article) => sum + countWords(article.text, article.source), 0)
+  const reviewsTotal = totalReviewCount()
+  const reviewNote = reviewsTotal ? ` · 累计复习 ${reviewsTotal} 次` : ""
   const wordNote = totalWords ? ` · 累计约 ${totalWords.toLocaleString("zh-CN")} 词` : ""
-  main.querySelector("[data-library-count]").textContent = `已收藏 ${journal.articles.length} 篇文章${wordNote}`
+  main.querySelector("[data-library-count]").textContent = `已收藏 ${journal.articles.length} 篇文章${reviewNote}${wordNote}`
 
   const input = main.querySelector("[data-search]")
   const clearBtn = main.querySelector("[data-search-clear]")
@@ -612,12 +759,15 @@ function showLibrary(search = "") {
 
   const sourceCounts = new Map()
   let quizCount = 0
+  let reviewedCount = 0
   for (const article of journal.articles) {
     if (article.source) sourceCounts.set(article.source, (sourceCounts.get(article.source) ?? 0) + 1)
     if (article.quiz?.length) quizCount += 1
+    if (articleReviews(article).length) reviewedCount += 1
   }
 
   const filterDefs = [{ id: "all", label: "全部", count: journal.articles.length }]
+  if (reviewedCount > 0) filterDefs.push({ id: "reviewed", label: "复习", count: reviewedCount, isReview: true })
   for (const [source, count] of [...sourceCounts.entries()].sort((a, b) => b[1] - a[1])) {
     filterDefs.push({ id: `source:${source}`, label: source, count })
   }
@@ -626,7 +776,9 @@ function showLibrary(search = "") {
   if (!filterDefs.some(item => item.id === activeLibraryFilter)) activeLibraryFilter = "all"
 
   const renderChips = () => {
-    if (filterDefs.length <= 2) {
+    const hasUsefulFilter = filterDefs.length > 2
+      || filterDefs.some(def => def.id !== "all" && def.count < journal.articles.length)
+    if (!hasUsefulFilter) {
       chipsContainer.hidden = true
       return
     }
@@ -634,9 +786,10 @@ function showLibrary(search = "") {
     chipsContainer.replaceChildren(...filterDefs.map(def => {
       const btn = document.createElement("button")
       btn.type = "button"
-      btn.className = "filter-chip"
+      btn.className = `filter-chip${def.isReview ? " is-review-chip" : ""}`
       btn.dataset.filterId = def.id
       btn.setAttribute("aria-pressed", String(activeLibraryFilter === def.id))
+      if (def.isReview) btn.append(icon("review"))
       const label = document.createElement("span")
       label.textContent = def.label
       const count = document.createElement("span")
@@ -651,16 +804,18 @@ function showLibrary(search = "") {
     const query = input.value.trim().toLocaleLowerCase()
     clearBtn.hidden = !input.value
     let articles = journal.articles
-    if (activeLibraryFilter === "has-quiz") {
+    if (activeLibraryFilter === "reviewed") {
+      articles = articles.filter(article => articleReviews(article).length > 0)
+    } else if (activeLibraryFilter === "has-quiz") {
       articles = articles.filter(article => article.quiz?.length > 0)
     } else if (activeLibraryFilter.startsWith("source:")) {
       const targetSource = activeLibraryFilter.slice(7)
       articles = articles.filter(article => article.source === targetSource)
     }
     if (query) {
-      articles = articles.filter(article =>
-        [article.title, article.source, article.text].some(value => value.toLocaleLowerCase().includes(query))
-      )
+      articles = articles.filter(article => [
+        article.title, article.source, article.text, articleReviews(article).length ? "复习" : ""
+      ].some(value => value.toLocaleLowerCase().includes(query)))
     }
     showArticles(container, articles, query, activeLibraryFilter !== "all")
   }
@@ -691,8 +846,10 @@ function showCalendar() {
   main.querySelector("[data-total]").textContent = stats.total
   main.querySelector("[data-calendar-year]").textContent = `${calendarYear} 年`
   const yearStamped = [...days].filter(day => day.startsWith(String(calendarYear)) && day <= today).length
+  const yearReviewDays = [...days].filter(day => day.startsWith(String(calendarYear)) && day <= today && hasReviewOnDay(day)).length
   const yearArticles = journal.articles.filter(article => article.day.startsWith(String(calendarYear))).length
-  main.querySelector("[data-calendar-year-sub]").textContent = `当年已盖章 ${yearStamped} 天 · 收藏 ${yearArticles} 篇外刊`
+  const reviewNote = yearReviewDays ? `（含复习 ${yearReviewDays} 天）` : ""
+  main.querySelector("[data-calendar-year-sub]").textContent = `当年已盖章 ${yearStamped} 天${reviewNote} · 收藏 ${yearArticles} 篇外刊`
   const thisYear = Number(today.slice(0, 4))
   const oldest = Math.min(thisYear - 1, ...[...days].map(day => Number(day.slice(0, 4))))
   main.querySelector('[data-action="prev-year"]').disabled = calendarYear <= oldest
@@ -781,13 +938,18 @@ function showReader(article) {
   topbarArticleTitle.textContent = article.title
 
   const date = article.day ? dateText(article.day, archiveDateFormat) : ""
-  const run = readingStreaks(checkedDays()).get(article.day)
+  const days = checkedDays()
+  const run = readingStreaks(days).get(article.day)
   const words = countWords(article.text, article.source)
+  const reviews = articleReviews(article)
+  const canReview = article.id !== sample.id && article.day < today
+  const reviewedToday = reviewedOnDay(article, today)
 
   const kicker = reader.querySelector("[data-article-kicker]")
   const pubEl = reader.querySelector("[data-article-publisher]")
   const streakEl = reader.querySelector("[data-article-streak]")
-  if (article.source || run) {
+  const reviewPill = reader.querySelector("[data-article-review]")
+  if (article.source || run || reviews.length) {
     kicker.hidden = false
     if (article.source) {
       pubEl.textContent = article.source
@@ -799,9 +961,20 @@ function showReader(article) {
       streakEl.textContent = `连续第 ${run} 天`
       streakEl.hidden = false
     }
+    if (reviews.length) {
+      reviewPill.hidden = false
+      reviewPill.title = reviews.length > 1
+        ? `已复习 ${reviews.length} 次 · 最近 ${dateText(reviews.at(-1).day, archiveDateFormat)}`
+        : `复习于 ${dateText(reviews[0].day, archiveDateFormat)}`
+    }
   }
 
-  const metadata = [date, words ? `${words} 词` : "", readTime(article)].filter(Boolean)
+  const metadata = [
+    date,
+    words ? `${words} 词` : "",
+    readTime(article),
+    reviews.length ? `已复习 ${reviews.length} 次` : ""
+  ].filter(Boolean)
   reader.querySelector("[data-article-meta]").textContent = metadata.join("  ·  ")
   const url = safeSourceUrl(article.url)
   const source = reader.querySelector("[data-article-source]")
@@ -815,6 +988,50 @@ function showReader(article) {
     reader.querySelector('[data-action="edit"]').hidden = true
     reader.querySelector('[data-action="transfer"]').hidden = true
     remove.hidden = true
+  }
+
+  const topReviewBtn = reader.querySelector(".review-action-button")
+  const reviewCard = reader.querySelector("[data-article-review-card]")
+  if (canReview) {
+    const todayStamped = days.has(today)
+    topReviewBtn.hidden = false
+    topReviewBtn.dataset.articleId = article.id
+    if (reviewedToday) {
+      topReviewBtn.classList.add("is-reviewed")
+      topReviewBtn.disabled = true
+      topReviewBtn.querySelector("use").setAttribute("href", "#i-check")
+      topReviewBtn.querySelector("span").textContent = "今日已复习"
+    } else {
+      topReviewBtn.classList.toggle("needs-stamp", !todayStamped)
+      topReviewBtn.title = todayStamped ? "记录今日复习" : "完成复习并为今天打卡盖章"
+    }
+
+    reviewCard.hidden = false
+    reviewCard.classList.toggle("is-reviewed", reviewedToday)
+    const cardButton = reviewCard.querySelector(".review-card-button")
+    cardButton.dataset.articleId = article.id
+    if (reviews.length) {
+      const countEl = reviewCard.querySelector("[data-review-card-count]")
+      countEl.textContent = `累计复习 ${reviews.length} 次`
+      countEl.hidden = false
+    }
+    const originNote = `原收藏于 ${date}`
+    const recentDates = reviews.slice(-3).reverse().map(entry => compactDateText(entry.day)).join("、")
+    reviewCard.querySelector("[data-review-card-meta]").textContent = reviews.length
+      ? `${originNote} · 最近复习：${recentDates}`
+      : `${originNote} · 重读正文、生词和题目后点击完成复习打卡`
+    if (reviewedToday) {
+      reviewCard.querySelector("[data-review-card-title]").textContent = "今日已完成复习打卡"
+      cardButton.disabled = true
+      cardButton.classList.add("is-reviewed")
+      cardButton.querySelector("use").setAttribute("href", "#i-check")
+      cardButton.querySelector("span").textContent = "今日已复习"
+    } else {
+      reviewCard.querySelector("[data-review-card-title]").textContent = todayStamped
+        ? "重温完这篇旧文，记录一次复习"
+        : "重温完这篇旧文，为今天盖章"
+      cardButton.querySelector("span").textContent = todayStamped ? "记录今日复习" : "完成复习并打卡"
+    }
   }
 
   const content = reader.querySelector("[data-article-text]")
@@ -953,7 +1170,14 @@ function render() {
   if (page === "calendar") showCalendar()
   if (page === "reader") showReader(article)
   if (page === "import") showArticleImport(code)
-  main.querySelector("[data-article-actions]")?.append(view("article-actions"))
+  const actionsHost = main.querySelector("[data-article-actions]")
+  if (actionsHost) {
+    actionsHost.append(view("article-actions"))
+    const reviewBtn = actionsHost.querySelector('[data-action="open-review"]')
+    if (reviewBtn && !checkedDays().has(today) && journal.articles.some(entry => entry.day < today)) {
+      reviewBtn.classList.add("needs-stamp")
+    }
+  }
 }
 
 function refreshDate(renderView = true) {
@@ -973,7 +1197,7 @@ async function refreshJournal() {
 
 function fitEditorToViewport() {
   const viewport = window.visualViewport
-  const dialog = editor.open ? editor : linkImportDialog
+  const dialog = editor.open ? editor : linkImportDialog.open ? linkImportDialog : reviewDialog
   if (!dialog.open || !viewport) return
   dialog.style.setProperty("--editor-viewport-top", `${viewport.offsetTop}px`)
   dialog.style.setProperty("--editor-viewport-height", `${viewport.height}px`)
@@ -1058,14 +1282,188 @@ function showToast(message, article) {
   toastTimeout = setTimeout(() => { toast.hidden = true }, 5500)
 }
 
-function celebrate(article) {
-  if (route().page !== "desk") history.pushState(null, "", "#desk")
+function renderReviewPicker() {
+  const previous = journal.articles.filter(article => article.day < today)
+  const query = reviewSearch.value.trim().toLocaleLowerCase()
+  reviewSearchWrap.hidden = previous.length < 5
+  reviewSearchClear.hidden = !reviewSearch.value
+  reviewList.replaceChildren()
+
+  if (!previous.length) {
+    if (journal.articles.length) {
+      message(reviewList, "还没有可复习的旧文章", "今天刚收藏的文章，明天起就可以用来复习打卡。", "review")
+    } else {
+      message(reviewList, "书架还是空的", "先收藏几篇外刊，之后就可以通过复习旧文来打卡。", "book")
+    }
+    return
+  }
+
+  let candidates = previous
+  if (query) {
+    candidates = candidates.filter(article =>
+      [article.title, article.source].some(value => value.toLocaleLowerCase().includes(query))
+    )
+  }
+  if (!candidates.length) {
+    message(reviewList, "没找到匹配的旧文章", "试试更换标题或来源关键词。", "search")
+    return
+  }
+
+  candidates = [...candidates].sort((a, b) => {
+    const aDone = reviewedOnDay(a, today) ? 1 : 0
+    const bDone = reviewedOnDay(b, today) ? 1 : 0
+    if (aDone !== bDone) return aDone - bDone
+    const aCount = articleReviews(a).length
+    const bCount = articleReviews(b).length
+    if (aCount !== bCount) return aCount - bCount
+    return b.day.localeCompare(a.day) || Date.parse(b.savedAt) - Date.parse(a.savedAt)
+  })
+
+  const list = document.createElement("div")
+  list.className = "review-picker-list"
+  for (const article of candidates) {
+    const doneToday = reviewedOnDay(article, today)
+    const reviews = articleReviews(article)
+    const row = document.createElement("div")
+    row.className = `review-picker-row${doneToday ? " is-reviewed-today" : ""}`
+
+    const link = document.createElement("a")
+    link.className = "review-picker-link"
+    link.href = `#read/${article.id}`
+    link.dataset.reviewOpen = article.id
+
+    const mark = document.createElement("span")
+    mark.className = "article-mark"
+    const badge = publisherBadgeInfo(article)
+    mark.dataset.pub = badge.key
+    if (badge.monogram) mark.textContent = badge.monogram
+    else mark.replaceChildren(icon(badge.icon || "file"))
+
+    const body = document.createElement("span")
+    body.className = "review-picker-body"
+    const title = document.createElement("strong")
+    title.dir = "auto"
+    if (!/\p{Script=Han}/u.test(article.title)) title.lang = "en"
+    title.textContent = article.title
+
+    const meta = document.createElement("span")
+    meta.className = "review-picker-meta"
+    const metaParts = [
+      article.source,
+      `收藏于 ${compactDateText(article.day)}`,
+      readTime(article),
+      article.vocabulary?.length ? `${article.vocabulary.length} 生词` : "",
+      article.quiz?.length ? `${article.quiz.length} 题` : "",
+      reviews.length ? `已复习 ${reviews.length} 次` : ""
+    ].filter(Boolean)
+    meta.textContent = metaParts.join(" · ")
+    body.append(title, meta)
+    link.append(mark, body)
+
+    row.append(link)
+    if (doneToday) {
+      row.append(createReviewTag("今日已复习", "check"))
+    } else {
+      const btn = document.createElement("button")
+      btn.type = "button"
+      btn.className = "button secondary compact review-quick-btn"
+      btn.dataset.action = "quick-review"
+      btn.dataset.articleId = article.id
+      btn.setAttribute("aria-label", `复习打卡：${article.title}`)
+      btn.append(icon("review"), "打卡")
+      row.append(btn)
+    }
+    list.append(row)
+  }
+  reviewList.append(list)
+}
+
+function openReviewDialog() {
+  reviewSearch.value = ""
+  reviewError.hidden = true
+  const stamped = checkedDays().has(today)
+  reviewDialogHint.textContent = stamped
+    ? "今天已盖章。点文章重读或直接打卡，都会记为「复习」。"
+    : "点文章进入阅读重温，或直接打卡，即可为今天盖上「复习」章。"
+  renderReviewPicker()
+  reviewDialog.showModal()
+  fitEditorToViewport()
+}
+
+reviewSearch.addEventListener("input", renderReviewPicker)
+reviewSearchClear.addEventListener("click", () => {
+  reviewSearch.value = ""
+  reviewSearch.focus()
+  renderReviewPicker()
+})
+
+function celebrate(article, { kind = "read", day = article.day, stayInReader = false } = {}) {
+  if (!stayInReader && route().page !== "desk") history.pushState(null, "", "#desk")
   render()
-  main.querySelector('.calendar-day[aria-current="date"]').scrollIntoView({ block: "nearest" })
-  stampDialog.querySelector("[data-seal-date]").textContent = article.day.replaceAll("-", ".")
+  main.querySelector('.calendar-day[aria-current="date"]')?.scrollIntoView({ block: "nearest" })
+  const isReview = kind === "review"
+  stampDialog.classList.toggle("is-review-stamp", isReview)
+  stampDialog.querySelector("[data-seal-date]").textContent = day.replaceAll("-", ".")
+  stampDialog.querySelector("[data-stamp-tag]").hidden = !isReview
+  stampDialog.querySelector("#stamp-title").textContent = isReview ? "今日已复习盖章" : "今日已盖章"
   stampDialog.querySelector("[data-celebration-streak]").textContent = readingStats(checkedDays(), today).current
-  stampDialog.querySelector("[data-stamp-article]").href = `#read/${article.id}`
+  const note = stampDialog.querySelector("[data-stamp-note]")
+  note.textContent = isReview ? `通过复习旧文完成打卡：${article.title}` : ""
+  note.hidden = !isReview
+  const cta = stampDialog.querySelector("[data-stamp-article]")
+  if (isReview && stayInReader) {
+    cta.href = "#desk"
+    cta.querySelector("span").textContent = "回到阅读书桌"
+  } else if (isReview) {
+    cta.href = `#read/${article.id}`
+    cta.querySelector("span").textContent = "重读这篇复习文章"
+  } else {
+    cta.href = `#read/${article.id}`
+    cta.querySelector("span").textContent = "阅读刚收藏的文章"
+  }
   stampDialog.showModal()
+}
+
+async function completeArticleReview(articleId, { fromDialog = false } = {}) {
+  if (!articleId || reviewingId) return
+  reviewingId = articleId
+  reviewError.hidden = true
+  let result
+  try {
+    result = await reviewArticle(articleId)
+  } catch (error) {
+    const messageText = error instanceof RangeError
+      ? "只能复习以前收藏的文章来打卡。"
+      : "复习打卡失败，请重试。"
+    if (fromDialog && reviewDialog.open) showError(reviewError, messageText)
+    else showToast(messageText)
+    return
+  } finally {
+    reviewingId = null
+  }
+  if (reviewDialog.open) reviewDialog.close()
+  updates.postMessage("journal-changed")
+  try {
+    await refreshJournal()
+  } catch {
+    showToast("复习已记录。刷新页面即可更新显示。")
+    return
+  }
+  if (result.alreadyReviewed) {
+    render()
+    showToast("今天已经复习过这篇文章了")
+    return
+  }
+  if (result.stamped) {
+    celebrate(result.article, {
+      kind: "review",
+      day: result.day,
+      stayInReader: !fromDialog && route().page === "reader"
+    })
+  } else {
+    render()
+    showToast("已完成复习打卡", fromDialog ? result.article : undefined)
+  }
 }
 
 async function reportArticleSaved(saved) {
@@ -1317,12 +1715,13 @@ backupFile.addEventListener("change", async () => {
 document.addEventListener("click", event => {
   const settings = main.querySelector(".reading-preferences[open]")
   if (mobileReader.matches && document.body.classList.contains("reading-mode") && !settings
-    && event.target.closest(".app-body") && !event.target.closest(".topbar, .reader-tools, .article-quiz, .reader-float, .article-vocabulary, .vocabulary-mark, dialog, a, button, input, summary")
+    && event.target.closest(".app-body") && !event.target.closest(".topbar, .reader-tools, .article-quiz, .article-review-card, .reader-float, .article-vocabulary, .vocabulary-mark, dialog, a, button, input, summary")
     && window.getSelection()?.type !== "Range") {
     if (document.body.classList.contains("reading-bars-hidden")) revealReadingBars()
     else document.body.classList.add("reading-bars-hidden")
   }
   if (settings && !settings.contains(event.target)) settings.open = false
+  if (event.target.closest("[data-review-open]")) reviewDialog.close()
   const control = event.target.closest("[data-action]")
   if (event.target.closest("[data-stamp-article]")) stampDialog.close()
   if (event.target.closest("#toast a")) toast.hidden = true
@@ -1331,6 +1730,9 @@ document.addEventListener("click", event => {
   const action = control.dataset.action
   if (action === "new") openEditor()
   if (action === "import-link") openLinkImport()
+  if (action === "open-review") openReviewDialog()
+  if (action === "quick-review") completeArticleReview(control.dataset.articleId, { fromDialog: true })
+  if (action === "review-article") completeArticleReview(control.dataset.articleId)
   if (action === "paste-from-link") pasteFromLink()
   if (action === "edit") openEditor(findArticle(route().id))
   if (action === "edit-quiz") openEditor(findArticle(route().id), true)
